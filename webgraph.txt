@@ -1,0 +1,11 @@
+Wikipedia Google
+Google YouTube Facebook
+YouTube Google
+Facebook Twitter Instagram
+Twitter Facebook
+Instagram Facebook
+StackOverflow GitHub
+GitHub StackOverflow
+Netflix Amazon
+Amazon Netflix Walmart
+Walmart Amazon

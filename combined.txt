@@ -1,0 +1,4 @@
+Doc1 -> Hadoop Streaming is powerful
+Doc2 -> Hadoop allows you to process big data
+Doc3 -> Streaming data with Hadoop
+Doc1 -> Powerful streaming techniques

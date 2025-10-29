@@ -1,0 +1,12 @@
+allows -> Doc2
+big -> Doc2
+data -> Doc2,Doc3
+hadoop -> Doc1,Doc2,Doc3
+is -> Doc1
+powerful -> Doc1
+process -> Doc2
+streaming -> Doc1,Doc3
+techniques -> Doc1
+to -> Doc2
+with -> Doc3
+you -> Doc2
