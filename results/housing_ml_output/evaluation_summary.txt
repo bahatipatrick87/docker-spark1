@@ -1,0 +1,25 @@
+Linear Regression Model Evaluation Summary
+==================================================
+
+Training RMSE: $52,646.56
+Test RMSE: $53,566.78
+Training R²: 0.8620
+Test R²: 0.8534
+Training MAE: $42,006.94
+Test MAE: $43,313.31
+
+Training set size: 10,161 records
+Test set size: 2,019 records
+
+Number of features: 13
+Features: sqft_living, sqft_above, grade, bedrooms, waterfront, bathrooms, view, condition, price_per_sqft, total_rooms, living_area_ratio, property_age, grade_per_sqft
+
+Top Features by Importance:
+ 1. sqft_living         :   64652.90
+ 2. sqft_above          :   64643.58
+ 3. grade               :   42256.34
+ 4. price_per_sqft      :   26897.73
+ 5. waterfront          :   20580.54
+ 6. view                :   17498.02
+ 7. property_age        :  -17483.12
+ 8. total_rooms         :   13864.96

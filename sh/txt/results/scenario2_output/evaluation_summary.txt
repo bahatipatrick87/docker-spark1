@@ -1,0 +1,33 @@
+======================================================================
+SCENARIO 2: LOGISTIC REGRESSION EVALUATION SUMMARY
+======================================================================
+
+Dataset Information:
+  Total records: 40
+  Training set: 32 records
+  Test set: 8 records
+
+Model Information:
+  Algorithm: Logistic Regression
+  Features: age, income, gender
+  Coefficients: [0.3558229688737138,-1.4248206985224284e-05,-0.859621315017116]
+  Intercept: -10.551449860494504
+
+Evaluation Metrics:
+  AUC (Area Under ROC Curve): 0.8667
+  Accuracy: 0.8750 (87.50%)
+  Precision: 0.7500
+  Recall: 1.0000
+  F1 Score: 0.8571
+
+Confusion Matrix:
+  True Positives (TP):  3
+  True Negatives (TN):  4
+  False Positives (FP): 1
+  False Negatives (FN): 0
+
+Output Files:
+  Model: /app/data/results/scenario2_output/logistic_regression_model
+  Predictions CSV: /app/data/results/scenario2_output/predictions_csv
+  Predictions Parquet: /app/data/results/scenario2_output/predictions_parquet
+======================================================================

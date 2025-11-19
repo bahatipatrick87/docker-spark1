@@ -1,0 +1,10 @@
+customer_id,age,annual_income,spending_score,product_category,purchase_frequency,avg_order_value,region,membership_years,promotion_usage,website_visits,last_purchase_days,predicted_revenue
+1,25,15000,39,Electronics,5,250.50,North,2,3,45,15,1252.50
+2,35,35000,81,Clothing,12,180.75,South,5,8,120,5,2169.00
+3,45,86000,6,Home,2,450.00,East,1,1,20,30,900.00
+4,30,59000,77,Electronics,15,320.25,West,4,10,150,3,4803.75
+5,22,38000,40,Clothing,8,150.00,North,1,4,60,12,1200.00
+6,50,75000,76,Home,10,520.50,South,6,7,110,7,5205.00
+7,28,21000,35,Electronics,4,200.00,East,2,2,40,20,800.00
+8,42,52000,67,Clothing,11,175.25,West,3,6,95,8,1927.75
+9,55,83000,80,Home,14,580.75,North,7,9,130,4,8130.50

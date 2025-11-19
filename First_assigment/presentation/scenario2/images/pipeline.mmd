@@ -1,0 +1,13 @@
+```mermaid
+graph LR
+    A[CSV Input] -->|Read & Parse| B[Feature Engineering]
+    B -->|VectorAssembler| C[Raw Features]
+    C -->|StandardScaler| D[Scaled Features]
+    D -->|Train/Test Split| E[Training]
+    D -->|Train/Test Split| F[Testing]
+    E -->|LogisticRegression| G[Model]
+    G -->|Transform| F
+    F -->|Evaluate| H[Metrics]
+    F -->|Save| I[CSV Output]
+    F -->|Save| J[Parquet Output]
+```

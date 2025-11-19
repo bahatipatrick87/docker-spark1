@@ -1,0 +1,141 @@
+{
+    "presentation": {
+        "title": "Customer Classification using PySpark ML",
+        "slides": [
+            {
+                "layout": "TITLE_SLIDE",
+                "title": "Customer Classification using PySpark ML",
+                "subtitle": "A Distributed Machine Learning Implementation",
+                "author": "Patrick Bahati",
+                "date": "November 2025"
+            },
+            {
+                "layout": "TITLE_AND_CONTENT",
+                "title": "Project Overview",
+                "content": {
+                    "bulletPoints": [
+                        "Objective: Build end-to-end ML pipeline for customer classification",
+                        "Technology: PySpark ML on Spark Standalone Cluster",
+                        "Features: Distributed processing, standardized ML pipeline",
+                        "Output: Multi-format predictions (CSV/Parquet)"
+                    ]
+                }
+            },
+            {
+                "layout": "TWO_CONTENT",
+                "title": "System Architecture",
+                "content": {
+                    "left": {
+                        "image": "architecture.png",
+                        "caption": "Spark Standalone Cluster"
+                    },
+                    "right": {
+                        "bulletPoints": [
+                            "Spark Master (cluster manager)",
+                            "2 Worker Nodes (executors)",
+                            "No Hadoop/HDFS dependency",
+                            "Container-based isolation"
+                        ]
+                    }
+                }
+            },
+            {
+                "layout": "TITLE_AND_CONTENT",
+                "title": "ML Pipeline Implementation",
+                "content": {
+                    "image": "pipeline.png",
+                    "caption": "End-to-end Machine Learning Pipeline"
+                }
+            },
+            {
+                "layout": "CODE_SAMPLE",
+                "title": "Feature Engineering",
+                "content": {
+                    "code": "# Feature engineering\nassembler = VectorAssembler(\n    inputCols=[\"age\", \"income\", \"gender\"],\n    outputCol=\"raw_features\"\n)\n\n# Standardization\nscaler = StandardScaler(\n    inputCol=\"raw_features\",\n    outputCol=\"features\",\n    withMean=True,\n    withStd=True\n)"
+                }
+            },
+            {
+                "layout": "CODE_SAMPLE",
+                "title": "Model Training & Prediction",
+                "content": {
+                    "code": "# Train Logistic Regression\nlr = LogisticRegression(\n    featuresCol=\"features\",\n    labelCol=\"label\",\n    maxIter=100\n)\nmodel = lr.fit(train)\n\n# Make predictions\npredictions = model.transform(test)"
+                }
+            },
+            {
+                "layout": "TWO_CONTENT",
+                "title": "Technical Challenges & Solutions",
+                "content": {
+                    "left": {
+                        "bulletPoints": [
+                            "Data Distribution",
+                            "Complex Data Types",
+                            "Output Path Configuration"
+                        ]
+                    },
+                    "right": {
+                        "code": "# File resolution\nif SparkFiles.get(local_csv):\n    csv_path = SparkFiles.get(local_csv)\nelif os.path.exists(container_csv):\n    csv_path = container_csv"
+                    }
+                }
+            },
+            {
+                "layout": "SECTION",
+                "title": "Results & Metrics"
+            },
+            {
+                "layout": "TWO_CONTENT",
+                "title": "Model Performance",
+                "content": {
+                    "left": {
+                        "table": {
+                            "headers": ["Metric", "Value"],
+                            "rows": [
+                                ["AUC", "0.85"],
+                                ["Accuracy", "0.82"],
+                                ["Precision", "0.79"],
+                                ["Recall", "0.77"]
+                            ]
+                        }
+                    },
+                    "right": {
+                        "image": "confusion_matrix.png",
+                        "caption": "Confusion Matrix"
+                    }
+                }
+            },
+            {
+                "layout": "CODE_AND_OUTPUT",
+                "title": "Sample Outputs",
+                "content": {
+                    "code": "# CSV Output\nfeatures_str,label,prediction,probability_1\n0.5,1.2,-0.8,1,0,0.82\n-0.2,0.9,0.3,0,0,0.24\n\n# Parquet Schema\nroot\n |-- features_array: array (nullable = true)\n |    |-- element: double (containsNull = false)\n |-- label: double (nullable = true)\n |-- prediction: double (nullable = true)\n |-- probability_1: double (nullable = true)"
+                }
+            },
+            {
+                "layout": "TITLE_AND_CONTENT",
+                "title": "Live Demo",
+                "content": {
+                    "code": "# Run on Spark cluster\ndocker exec -it spark-master bash -c \\\n\"/spark/bin/spark-submit \\\n --master spark://spark-master:7077 \\\n /opt/scenario2_ml.py\"",
+                    "image": "demo_output.png"
+                }
+            },
+            {
+                "layout": "TITLE_AND_CONTENT",
+                "title": "Future Improvements",
+                "content": {
+                    "bulletPoints": [
+                        "Cross-validation & Hyperparameter tuning",
+                        "Enhanced monitoring & metrics collection",
+                        "Automated deployment pipeline",
+                        "Performance optimization"
+                    ]
+                }
+            },
+            {
+                "layout": "SECTION",
+                "title": "Q&A",
+                "content": {
+                    "text": "Thank you for your attention!\n\nQuestions?"
+                }
+            }
+        ]
+    }
+}

@@ -1,0 +1,11 @@
+```mermaid
+graph TB
+    A[Spark Master] -->|Manages| B[Worker 1]
+    A -->|Manages| C[Worker 2]
+    B -->|Executes| D[ML Pipeline]
+    C -->|Executes| D
+    D -->|Reads| E[customer_data.csv]
+    D -->|Writes| F[predictions_csv]
+    D -->|Writes| G[predictions_parquet]
+    D -->|Saves| H[model]
+```

@@ -1,0 +1,1345 @@
+import os
+import sys
+import argparse
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import (
+    col, count, mean, stddev, 
+    min as spark_min, max as spark_max, sum as spark_sum,
+    avg, round as spark_round, when, isnan, isnull
+)
+from pyspark.sql.types import DoubleType, IntegerType
+from pyspark.ml.feature import VectorAssembler, StringIndexer, StandardScaler
+from pyspark.ml.regression import LinearRegression, RandomForestRegressor
+from pyspark.ml.evaluation import RegressionEvaluator
+from datetime import datetime
+import json
+
+
+def get_file_path(path, is_local, is_container=False):
+    """Resolve file path for local vs container execution."""
+    if is_container and not path.startswith(("/", "hdfs://", "file://")):
+        return f"/app/data/{path}"
+    elif path.startswith("file://"):
+        return path[7:] if is_local else path
+    return path
+
+
+def create_spark_session(app_name="HousingPricePrediction", master=None, is_local=False):
+    """Create SparkSession with memory-optimized configuration."""
+    builder = SparkSession.builder.appName(app_name)
+    
+    if master:
+        builder = builder.master(master)
+    elif is_local:
+        builder = builder.master("local[*]")
+    else:
+        builder = builder.master("spark://spark-master:7077")
+    
+    # Memory-optimized configuration
+    builder = builder \
+        .config("spark.sql.adaptive.enabled", "true") \
+        .config("spark.sql.adaptive.coalescePartitions.enabled", "true") \
+        .config("spark.sql.shuffle.partitions", "30") \
+        .config("spark.sql.execution.arrow.pyspark.enabled", "false") \
+        .config("spark.sql.adaptive.skewJoin.enabled", "false") \
+        .config("spark.memory.fraction", "0.5") \
+        .config("spark.memory.storageFraction", "0.2") \
+        .config("spark.sql.broadcastTimeout", "600")
+    
+    # Memory settings - use less memory to avoid OOM
+    if is_local:
+        builder = builder \
+            .config("spark.driver.memory", "1g") \
+            .config("spark.executor.memory", "1g")
+    else:
+        builder = builder \
+            .config("spark.driver.memory", "512m") \
+            .config("spark.executor.memory", "512m") \
+            .config("spark.driver.maxResultSize", "256m")
+    
+    return builder.getOrCreate()
+
+
+def save_status(output_dir, message):
+    """Save status message to file."""
+    if output_dir:
+        try:
+            # Use absolute import to avoid scope issues
+            import os as os_module
+            status_file = os_module.path.join(output_dir, "status.txt")
+            with open(status_file, "a") as f:
+                f.write(f"{message}\n")
+                f.flush()  # Force write
+        except Exception:
+            # Silently fail to avoid disrupting main execution
+            pass
+
+
+def load_and_explore_data(spark, input_path, output_dir=None):
+    """Load the housing dataset and perform initial exploration."""
+    print("\n" + "=" * 80)
+    print("LOADING AND EXPLORING DATA")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Loading data...")
+        
+        # Load data
+        print(f"\n[1] Loading data from: {input_path}")
+        df = spark.read.csv(input_path, header=True, inferSchema=True)
+        
+        # Basic info - use sampling for count to save memory
+        print("   Counting records (using sample)...")
+        sample_df = df.sample(0.1, seed=42)
+        sample_count = sample_df.count()
+        total_records = sample_count * 10  # Approximate
+        total_features = len(df.columns)
+        print(f"   Total records: ~{total_records:,}")
+        print(f"   Total features: {total_features}")
+        
+        save_status(output_dir, f"Status: Data loaded - ~{total_records:,} records")
+        
+        # Schema
+        print("\n[2] Schema:")
+        df.printSchema()
+        
+        # Sample data
+        print("\n[3] Sample Data (first 5 rows):")
+        df.select("id", "bedrooms", "bathrooms", "sqft_living", "price", "city").show(5, truncate=False)
+        
+        # Statistical summary - use simple aggregations (avoid collect() to prevent OOM)
+        print("\n[4] Statistical Summary (key columns):")
+        summary_cols = ["price", "bedrooms", "bathrooms", "sqft_living"]
+        available_cols = [c for c in summary_cols if c in df.columns]
+        if available_cols:
+            # Use very small sample for stats to prevent OOM (5% of data)
+            sample_ratio = 0.05
+            stats_df = df.sample(sample_ratio, seed=42).select(available_cols)
+            
+            # Calculate stats individually to avoid large collect() - use take(1) instead of first()
+            print("   Column Statistics (sampled):")
+            for col_name in available_cols:
+                try:
+                    # Get stats one column at a time to reduce memory
+                    # Use take(1) which is more memory efficient than first() for large datasets
+                    col_stats_list = stats_df.agg(
+                        mean(col_name).alias("avg"),
+                        spark_min(col_name).alias("min"),
+                        spark_max(col_name).alias("max")
+                    ).take(1)
+                    
+                    if col_stats_list and len(col_stats_list) > 0:
+                        col_stats = col_stats_list[0]
+                        avg_val = col_stats['avg'] if col_stats['avg'] is not None else 0.0
+                        min_val = col_stats['min'] if col_stats['min'] is not None else 0.0
+                        max_val = col_stats['max'] if col_stats['max'] is not None else 0.0
+                        print(f"   {col_name:15s}: avg={avg_val:.2f}, min={min_val:.2f}, max={max_val:.2f}")
+                except Exception as e:
+                    # Skip this column if stats calculation fails
+                    print(f"   {col_name:15s}: stats unavailable")
+                    continue
+        
+        save_status(output_dir, "Status: Data exploration completed")
+        return df
+    except Exception as e:
+        print(f"ERROR loading data: {str(e)}")
+        save_status(output_dir, f"Status: ERROR - {str(e)}")
+        raise
+
+
+def filter_data(df, output_dir=None):
+    """FILTER OPERATIONS - Simplified to save memory."""
+    print("\n" + "=" * 80)
+    print("FILTER OPERATIONS")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting filter operations...")
+        
+        # Use sampling for all filters to save memory
+        sample_ratio = 0.2
+        df_sample = df.sample(sample_ratio, seed=42)
+        
+        # Filter 1: Properties with price between $500,000 and $1,000,000
+        print("\n[1] Filter: Properties with price between $500,000 and $1,000,000")
+        filtered_price = df_sample.filter((col("price") >= 500000) & (col("price") <= 1000000))
+        count_price = filtered_price.count() / sample_ratio  # Approximate
+        print(f"   Approximate Count: {count_price:,.0f}")
+        filtered_price.select("id", "bedrooms", "bathrooms", "sqft_living", "price", "city").show(5)
+        
+        # Filter 2: Properties built after 2000
+        print("\n[2] Filter: Properties built after 2000")
+        filtered_year = df_sample.filter(col("yr_built") > 2000)
+        count_year = filtered_year.count() / sample_ratio
+        print(f"   Approximate Count: {count_year:,.0f}")
+        if count_year > 0:
+            filtered_year.select("id", "yr_built", "price", "city").show(5)
+        
+        # Filter 3: Properties with waterfront
+        print("\n[3] Filter: Properties with waterfront")
+        filtered_waterfront = df_sample.filter(col("waterfront") == 1)
+        count_waterfront = filtered_waterfront.count() / sample_ratio
+        print(f"   Approximate Count: {count_waterfront:,.0f}")
+        if count_waterfront > 0:
+            filtered_waterfront.select("id", "waterfront", "price", "city").show(5)
+        
+        # Filter 4: Properties with 3+ bedrooms
+        print("\n[4] Filter: Properties with 3+ bedrooms")
+        filtered_bedrooms = df_sample.filter(col("bedrooms") >= 3)
+        count_bedrooms = filtered_bedrooms.count() / sample_ratio
+        print(f"   Approximate Count: {count_bedrooms:,.0f}")
+        if count_bedrooms > 0:
+            filtered_bedrooms.select("id", "bedrooms", "bathrooms", "price").show(5)
+        
+        # Filter 5: Properties in specific cities
+        print("\n[5] Filter: Properties in Seattle, Bellevue, or Redmond")
+        filtered_cities = df_sample.filter(col("city").isin(["Seattle", "Bellevue", "Redmond"]))
+        city_stats = filtered_cities.groupBy("city").agg(
+            count("id").alias("count"),
+            avg("price").alias("avg_price")
+        )
+        city_stats.show()
+        
+        save_status(output_dir, "Status: Filter operations completed")
+        return filtered_price
+    except Exception as e:
+        print(f"ERROR in filter operations: {str(e)}")
+        save_status(output_dir, f"Status: Filter ERROR - {str(e)}")
+        return df.filter(col("price").isNotNull())
+
+
+def groupby_aggregation(df, output_dir=None):
+    """GROUPBY AND AGGREGATION OPERATIONS - Simplified to save memory."""
+    print("\n" + "=" * 80)
+    print("GROUPBY AND AGGREGATION OPERATIONS")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting aggregation operations...")
+        
+        # Use sampling to reduce memory usage
+        sample_ratio = 0.2
+        df_sample = df.sample(sample_ratio, seed=42)
+        
+        # Aggregation 1: Average price by city (top 5)
+        print("\n[1] Average price by city (top 5):")
+        avg_price_by_city = df_sample.groupBy("city").agg(
+            avg("price").alias("avg_price"),
+            count("id").alias("property_count")
+        ).orderBy(col("avg_price").desc()).limit(5)
+        avg_price_by_city.show(truncate=False)
+        
+        # Aggregation 2: Statistics by number of bedrooms
+        print("\n[2] Statistics by number of bedrooms:")
+        stats_by_bedrooms = df_sample.groupBy("bedrooms").agg(
+            count("id").alias("property_count"),
+            avg("price").alias("avg_price")
+        ).orderBy("bedrooms").limit(8)
+        stats_by_bedrooms.show()
+        
+        # Aggregation 3: Average price by condition
+        print("\n[3] Average price by condition:")
+        stats_by_condition = df_sample.groupBy("condition").agg(
+            count("id").alias("property_count"),
+            avg("price").alias("avg_price")
+        ).orderBy("condition").limit(5)
+        stats_by_condition.show()
+        
+        save_status(output_dir, "Status: Aggregation operations completed")
+        return avg_price_by_city
+    except Exception as e:
+        print(f"ERROR in aggregation operations: {str(e)}")
+        save_status(output_dir, f"Status: Aggregation ERROR - {str(e)}")
+        return df.select("city", "price").limit(5)
+
+
+def feature_selection(df, output_dir=None):
+    """FEATURE SELECTION - Optimized for memory."""
+    print("\n" + "=" * 80)
+    print("FEATURE SELECTION")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting feature selection...")
+        
+        # Select numeric features
+        numeric_features = [
+            "bedrooms", "bathrooms", "sqft_living", "sqft_lot", "floors",
+            "waterfront", "view", "condition", "grade",
+            "sqft_above", "sqft_basement", "yr_built",
+            "lat", "long", "sqft_living15"
+        ]
+        
+        available_features = [f for f in numeric_features if f in df.columns]
+        
+        # Use sampling for correlation calculation
+        print("\n[1] Preparing numeric features for correlation analysis...")
+        sample_ratio = 0.15  # Use 15% of data for correlation
+        df_sample = df.sample(sample_ratio, seed=42)
+        numeric_df = df_sample.select([col(c).cast(DoubleType()).alias(c) for c in available_features] + [col("price").cast(DoubleType()).alias("price")])
+        numeric_df = numeric_df.dropna()
+        count_clean = numeric_df.count()
+        print(f"   Cleaned dataset size: {count_clean:,} records (sampled)")
+        
+        save_status(output_dir, f"Status: Correlation analysis - {count_clean:,} records")
+        
+        # Calculate correlations - limit to top 10 features
+        print("\n[2] Correlation Analysis with Target Variable (price):")
+        correlations = []
+        features_to_check = available_features[:10]  # Check only 10 features
+        
+        for feature in features_to_check:
+            try:
+                corr_value = numeric_df.stat.corr(feature, "price")
+                if corr_value is not None:
+                    abs_corr = abs(corr_value)
+                    correlations.append((feature, corr_value, abs_corr))
+                    print(f"   {feature:20s} -> price: {corr_value:7.4f}")
+            except Exception as e:
+                print(f"   Warning: Could not calculate correlation for {feature}: {str(e)}")
+                continue
+        
+        if not correlations:
+            print("   WARNING: No correlations calculated. Using default features.")
+            selected_features = ["bedrooms", "bathrooms", "sqft_living", "grade", "condition"]
+            save_status(output_dir, f"Status: Using default features - {len(selected_features)} features")
+            return selected_features, selected_features[:5]
+        
+        # Sort by absolute correlation
+        correlations.sort(key=lambda x: x[2], reverse=True)
+        
+        print("\n[3] Top features by absolute correlation with price:")
+        top_features = [feat for feat, _, _ in correlations[:8]]
+        for i, (feat, corr_val, abs_corr) in enumerate(correlations[:8], 1):
+            print(f"   {i:2d}. {feat:20s}: {corr_val:7.4f} (abs: {abs_corr:.4f})")
+        
+        # Feature selection based on correlation threshold
+        correlation_threshold = 0.05  # Lower threshold
+        selected_features = [feat for feat, _, abs_corr in correlations if abs_corr >= correlation_threshold]
+        
+        # Ensure we have at least 5 features
+        if len(selected_features) < 5:
+            selected_features = [feat for feat, _, _ in correlations[:8]]
+        
+        print(f"\n[4] Selected features: {len(selected_features)} features")
+        print(f"   Features: {', '.join(selected_features)}")
+        
+        save_status(output_dir, f"Status: Feature selection completed - {len(selected_features)} features")
+        return selected_features, top_features
+    except Exception as e:
+        print(f"ERROR in feature selection: {str(e)}")
+        save_status(output_dir, f"Status: Feature selection ERROR - {str(e)}")
+        default_features = ["bedrooms", "bathrooms", "sqft_living", "grade", "condition"]
+        available_default = [f for f in default_features if f in df.columns]
+        return available_default, available_default[:5]
+
+
+def prepare_features(df, selected_features, output_dir=None):
+    """Prepare features for ML model."""
+    print("\n" + "=" * 80)
+    print("FEATURE PREPARATION")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting feature preparation...")
+        
+        # Limit to top features to reduce memory
+        max_features = 8
+        selected_features = selected_features[:max_features]
+        
+        # Remove rows with null values
+        print("\n[1] Cleaning data...")
+        required_cols = [c for c in selected_features + ["price"] if c in df.columns]
+        
+        # Use sampling before cleaning to reduce memory
+        sample_ratio = 0.4  # Use 40% of data
+        df_sample = df.sample(sample_ratio, seed=42)
+        df_clean = df_sample.dropna(subset=required_cols)
+        
+        # Select numeric features
+        feature_cols = [c for c in selected_features if c in df_clean.columns]
+        
+        # Ensure all feature columns are numeric
+        for col_name in feature_cols:
+            try:
+                df_clean = df_clean.withColumn(col_name, col(col_name).cast(DoubleType()))
+            except Exception as e:
+                print(f"   Warning: Could not cast {col_name}: {str(e)}")
+                if col_name in feature_cols:
+                    feature_cols.remove(col_name)
+        
+        # Feature Engineering: Create new features to improve accuracy
+        print("\n[2] Feature Engineering: Creating derived features...")
+        engineered_features = []
+        
+        # Feature 1: Price per square foot (if sqft_living exists)
+        if "sqft_living" in df_clean.columns and "price" in df_clean.columns:
+            try:
+                df_clean = df_clean.withColumn("price_per_sqft", 
+                    col("price") / col("sqft_living"))
+                engineered_features.append("price_per_sqft")
+                print("   ✓ Created: price_per_sqft")
+            except Exception as e:
+                print(f"   Warning: Could not create price_per_sqft: {str(e)}")
+        
+        # Feature 2: Total rooms (bedrooms + bathrooms)
+        if "bedrooms" in df_clean.columns and "bathrooms" in df_clean.columns:
+            try:
+                df_clean = df_clean.withColumn("total_rooms", 
+                    col("bedrooms") + col("bathrooms"))
+                engineered_features.append("total_rooms")
+                print("   ✓ Created: total_rooms")
+            except Exception as e:
+                print(f"   Warning: Could not create total_rooms: {str(e)}")
+        
+        # Feature 3: Living area ratio (sqft_above / sqft_living)
+        if "sqft_above" in df_clean.columns and "sqft_living" in df_clean.columns:
+            try:
+                df_clean = df_clean.withColumn("living_area_ratio",
+                    col("sqft_above") / col("sqft_living"))
+                engineered_features.append("living_area_ratio")
+                print("   ✓ Created: living_area_ratio")
+            except Exception as e:
+                print(f"   Warning: Could not create living_area_ratio: {str(e)}")
+        
+        # Feature 4: Age of property (if yr_built exists)
+        if "yr_built" in df_clean.columns:
+            try:
+                # Use a reference year (e.g., 2015 or current year)
+                reference_year = 2015
+                df_clean = df_clean.withColumn("property_age",
+                    (reference_year - col("yr_built")).cast(DoubleType()))
+                engineered_features.append("property_age")
+                print("   ✓ Created: property_age")
+            except Exception as e:
+                print(f"   Warning: Could not create property_age: {str(e)}")
+        
+        # Feature 5: Grade per square foot (if grade and sqft_living exist)
+        if "grade" in df_clean.columns and "sqft_living" in df_clean.columns:
+            try:
+                df_clean = df_clean.withColumn("grade_per_sqft",
+                    col("grade") / col("sqft_living"))
+                engineered_features.append("grade_per_sqft")
+                print("   ✓ Created: grade_per_sqft")
+            except Exception as e:
+                print(f"   Warning: Could not create grade_per_sqft: {str(e)}")
+        
+        # Add engineered features to feature list
+        feature_cols.extend(engineered_features)
+        
+        # Remove any remaining null values (including new engineered features)
+        df_clean = df_clean.dropna(subset=feature_cols + ["price"])
+        
+        # Replace infinite values with null and drop them
+        for feat in engineered_features:
+            if feat in df_clean.columns:
+                df_clean = df_clean.withColumn(feat, 
+                    col(feat).cast(DoubleType()))
+                # Replace inf, -inf, and NaN with null
+                # Use a large number to represent infinity check
+                df_clean = df_clean.withColumn(feat,
+                    when((isnan(col(feat))) | (isnull(col(feat))) | 
+                         (col(feat) > 1e10) | (col(feat) < -1e10), None)
+                    .otherwise(col(feat)))
+        
+        df_clean = df_clean.dropna(subset=feature_cols + ["price"])
+        
+        print(f"\n[3] Final feature set: {len(feature_cols)} features")
+        print(f"   Original features: {len(selected_features)}")
+        print(f"   Engineered features: {len(engineered_features)}")
+        print(f"   All features: {', '.join(feature_cols[:10])}{'...' if len(feature_cols) > 10 else ''}")
+        
+        # Count records (already sampled)
+        actual_count = df_clean.count()
+        print(f"\n[4] Cleaned dataset size: {actual_count:,} records")
+        
+        # Further limit dataset size to avoid memory issues
+        max_records = 20000
+        if actual_count > max_records:
+            print(f"   Dataset is large, using sample of {max_records:,} records...")
+            sample_ratio = max_records / actual_count
+            df_clean = df_clean.sample(sample_ratio, seed=42)
+            actual_count = df_clean.count()
+            print(f"   Using {actual_count:,} records for training")
+        
+        if actual_count == 0:
+            raise ValueError("No valid records after cleaning!")
+        
+        save_status(output_dir, f"Status: Feature preparation completed - {actual_count:,} records")
+        
+        # Save feature list to output_dir
+        if output_dir:
+            try:
+                # Import os at function level to ensure it's available
+                import os as os_module
+                features_file = os_module.path.join(output_dir, "selected_features.txt")
+                with open(features_file, "w") as f:
+                    f.write("Selected Features:\n")
+                    for i, feat in enumerate(feature_cols, 1):
+                        f.write(f"{i}. {feat}\n")
+                    f.flush()
+            except Exception:
+                # Silently fail
+                pass
+        
+        return df_clean, feature_cols
+    except Exception as e:
+        print(f"ERROR in feature preparation: {str(e)}")
+        save_status(output_dir, f"Status: Feature preparation ERROR - {str(e)}")
+        raise
+
+
+def train_linear_regression(df, feature_cols, output_dir=None):
+    """Train Linear Regression model - Memory optimized."""
+    print("\n" + "=" * 80)
+    print("TRAINING LINEAR REGRESSION MODEL")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting model training...")
+        
+        # Assemble features
+        print("\n[1] Assembling features...")
+        assembler = VectorAssembler(
+            inputCols=feature_cols,
+            outputCol="features",
+            handleInvalid="skip"
+        )
+        
+        df_assembled = assembler.transform(df)
+        save_status(output_dir, "Status: Features assembled")
+        
+        # Standardize features
+        print("[2] Standardizing features...")
+        scaler = StandardScaler(
+            inputCol="features",
+            outputCol="scaled_features",
+            withStd=True,
+            withMean=True
+        )
+        
+        scaler_model = scaler.fit(df_assembled)
+        df_scaled = scaler_model.transform(df_assembled)
+        save_status(output_dir, "Status: Features standardized")
+        
+        # Select features and label
+        df_model = df_scaled.select("scaled_features", col("price").alias("label"))
+        
+        # Split data - use smaller test set
+        print("[3] Splitting data into train/test sets...")
+        train_df, test_df = df_model.randomSplit([0.8, 0.2], seed=42)
+        
+        # Count training set
+        train_count = train_df.count()
+        
+        # Limit test set size
+        test_count_full = test_df.count()
+        if test_count_full > 2000:
+            test_df = test_df.sample(2000.0 / test_count_full, seed=42)
+            test_count = test_df.count()
+        else:
+            test_count = test_count_full
+        
+        print(f"   Training set size: {train_count:,} records")
+        print(f"   Test set size: {test_count:,} records")
+        
+        # Limit training set size if too large - use smaller limit
+        max_train_size = 10000  # Reduced from 15000
+        if train_count > max_train_size:
+            print(f"   Training set is large ({train_count:,}), using sample of {max_train_size:,} records...")
+            sample_ratio = max_train_size / train_count
+            train_df = train_df.sample(sample_ratio, seed=42)
+            train_count = train_df.count()
+            print(f"   Using {train_count:,} records for training")
+        
+        save_status(output_dir, f"Status: Data split - Train: {train_count:,}, Test: {test_count:,}")
+        
+        # Save progress IMMEDIATELY
+        if output_dir:
+            try:
+                # Import os at function level to ensure it's available
+                import os as os_module
+                progress_file = os_module.path.join(output_dir, "training_progress.txt")
+                with open(progress_file, "w") as f:
+                    f.write(f"Training set size: {train_count:,}\n")
+                    f.write(f"Test set size: {test_count:,}\n")
+                    f.write("Status: Ready for training\n")
+                    f.flush()
+                # Also save to status.txt
+                save_status(output_dir, f"Status: Ready for training - Train: {train_count:,}, Test: {test_count:,}")
+            except Exception as e:
+                print(f"   Warning: Could not save progress: {str(e)}")
+                # Continue execution even if save fails
+        
+        # Train model
+        print("\n[4] Training Linear Regression model...")
+        lr = LinearRegression(
+            featuresCol="scaled_features",
+            labelCol="label",
+            maxIter=10,  # Reduced for memory
+            regParam=0.1,
+            elasticNetParam=0.5,
+            solver="normal"
+        )
+        
+        lr_model = lr.fit(train_df)
+        print("   ✅ Model training completed!")
+        
+        save_status(output_dir, "Status: Model trained successfully")
+        
+        # Save model early
+        if output_dir:
+            try:
+                # Import os at function level to ensure it's available
+                import os as os_module
+                model_path = os_module.path.join(output_dir, "model")
+                print(f"   Saving model to: {model_path}")
+                lr_model.write().overwrite().save(model_path)
+                print("   ✅ Model saved!")
+                save_status(output_dir, "Status: Model saved")
+            except Exception as e:
+                print(f"   Warning: Could not save model: {str(e)}")
+                # Continue execution even if save fails
+        
+        # Make predictions - use very small samples to save memory
+        print("\n[5] Making predictions...")
+        
+        # Use small samples for evaluation
+        train_sample_size = min(2000, train_count)
+        train_sample_ratio = train_sample_size / train_count if train_count > 0 else 1.0
+        train_sample = train_df.sample(train_sample_ratio, seed=42) if train_count > 2000 else train_df
+        train_predictions = lr_model.transform(train_sample)
+        
+        # Limit test set predictions
+        test_sample_size = min(1000, test_count)
+        test_sample_ratio = test_sample_size / test_count if test_count > 0 else 1.0
+        test_sample = test_df.sample(test_sample_ratio, seed=42) if test_count > 1000 else test_df
+        test_predictions = lr_model.transform(test_sample)
+        
+        save_status(output_dir, "Status: Predictions made")
+        
+        # Evaluate model
+        print("[6] Evaluating model...")
+        evaluator_rmse = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="rmse"
+        )
+        
+        train_rmse = evaluator_rmse.evaluate(train_predictions)
+        test_rmse = evaluator_rmse.evaluate(test_predictions)
+        
+        evaluator_r2 = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="r2"
+        )
+        
+        train_r2 = evaluator_r2.evaluate(train_predictions)
+        test_r2 = evaluator_r2.evaluate(test_predictions)
+        
+        evaluator_mae = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="mae"
+        )
+        
+        train_mae = evaluator_mae.evaluate(train_predictions)
+        test_mae = evaluator_mae.evaluate(test_predictions)
+        
+        # Save metrics IMMEDIATELY
+        if output_dir:
+            try:
+                # Import os at function level to ensure it's available
+                import os as os_module
+                metrics_file = os_module.path.join(output_dir, "linear_regression_metrics.txt")
+                with open(metrics_file, "w") as f:
+                    f.write(f"Training RMSE: ${train_rmse:,.2f}\n")
+                    f.write(f"Test RMSE: ${test_rmse:,.2f}\n")
+                    f.write(f"Training R²: {train_r2:.4f}\n")
+                    f.write(f"Test R²: {test_r2:.4f}\n")
+                    f.write(f"Training MAE: ${train_mae:,.2f}\n")
+                    f.write(f"Test MAE: ${test_mae:,.2f}\n")
+                    f.flush()
+                print("   ✅ Metrics saved!")
+                save_status(output_dir, "Status: Metrics saved")
+            except Exception as e:
+                print(f"   Warning: Could not save metrics: {str(e)}")
+                # Continue execution even if save fails
+        
+        # Print results
+        print("\n[7] Model Evaluation Results:")
+        print(f"   Training RMSE: ${train_rmse:,.2f}")
+        print(f"   Test RMSE: ${test_rmse:,.2f}")
+        print(f"   Training R²: {train_r2:.4f}")
+        print(f"   Test R²: {test_r2:.4f}")
+        print(f"   Training MAE: ${train_mae:,.2f}")
+        print(f"   Test MAE: ${test_mae:,.2f}")
+        
+        # Model summary
+        print("\n[8] Model Summary:")
+        print(f"   Coefficients: {len(lr_model.coefficients)}")
+        print(f"   Intercept: {lr_model.intercept:.2f}")
+        
+        # Sample predictions - limit display
+        print("\n[9] Sample Predictions (first 5):")
+        test_predictions.select("label", "prediction").show(5)
+        
+        # Feature importance
+        print("\n[10] Feature Importance (Top 8):")
+        feature_importance = []
+        try:
+            coefficients = lr_model.coefficients.toArray()
+            feature_importance = list(zip(feature_cols, coefficients))
+            feature_importance.sort(key=lambda x: abs(x[1]), reverse=True)
+            
+            for i, (feat, coef) in enumerate(feature_importance[:8], 1):
+                print(f"   {i:2d}. {feat:20s}: {coef:10.2f}")
+        except Exception as e:
+            print(f"   Warning: Could not extract feature importance: {str(e)}")
+            feature_importance = [(feat, 0.0) for feat in feature_cols[:8]]
+        
+        # Save outputs
+        if output_dir:
+            print(f"\n[11] Saving outputs to: {output_dir}")
+            try:
+                # Import os at function level to ensure it's available
+                import os as os_module
+                
+                # Save evaluation summary FIRST - BEFORE any heavy operations
+                eval_summary_path = os_module.path.join(output_dir, "evaluation_summary.txt")
+                print(f"   Saving evaluation summary...")
+                try:
+                    with open(eval_summary_path, "w") as f:
+                        f.write("Linear Regression Model Evaluation Summary\n")
+                        f.write("=" * 50 + "\n\n")
+                        f.write(f"Training RMSE: ${train_rmse:,.2f}\n")
+                        f.write(f"Test RMSE: ${test_rmse:,.2f}\n")
+                        f.write(f"Training R²: {train_r2:.4f}\n")
+                        f.write(f"Test R²: {test_r2:.4f}\n")
+                        f.write(f"Training MAE: ${train_mae:,.2f}\n")
+                        f.write(f"Test MAE: ${test_mae:,.2f}\n\n")
+                        f.write(f"Training set size: {train_count:,} records\n")
+                        f.write(f"Test set size: {test_count:,} records\n\n")
+                        f.write(f"Number of features: {len(feature_cols)}\n")
+                        f.write(f"Features: {', '.join(feature_cols)}\n\n")
+                        if feature_importance:
+                            f.write("Top Features by Importance:\n")
+                            for i, (feat, coef) in enumerate(feature_importance[:8], 1):
+                                f.write(f"{i:2d}. {feat:20s}: {coef:10.2f}\n")
+                        f.flush()
+                    print("   ✅ Evaluation summary saved!")
+                    save_status(output_dir, "Status: Evaluation summary saved")
+                except Exception as e:
+                    print(f"   ERROR: Could not save evaluation summary: {str(e)}")
+                    save_status(output_dir, f"Status: Evaluation summary save ERROR - {str(e)}")
+                
+                # Save predictions as CSV (limit to 300 rows to save memory)
+                predictions_csv_path = os_module.path.join(output_dir, "predictions_csv")
+                print(f"   Saving predictions (CSV)...")
+                try:
+                    test_predictions_limited = test_predictions.select("label", "prediction").limit(300)
+                    test_predictions_limited.coalesce(1).write.mode("overwrite").option("header", "true").csv(predictions_csv_path)
+                    print("   ✅ Predictions (CSV) saved!")
+                    save_status(output_dir, "Status: Predictions CSV saved")
+                except Exception as e:
+                    print(f"   Warning: Could not save CSV: {str(e)}")
+                
+                # Save predictions as Parquet (limit to 300 rows)
+                predictions_path = os_module.path.join(output_dir, "predictions")
+                print(f"   Saving predictions (Parquet)...")
+                try:
+                    test_predictions_limited = test_predictions.select("label", "prediction").limit(300)
+                    test_predictions_limited.coalesce(1).write.mode("overwrite").parquet(predictions_path)
+                    print("   ✅ Predictions (Parquet) saved!")
+                    save_status(output_dir, "Status: Predictions Parquet saved")
+                except Exception as e:
+                    print(f"   Warning: Could not save Parquet: {str(e)}")
+                
+            except Exception as e:
+                print(f"   WARNING: Could not save some outputs: {str(e)}")
+                save_status(output_dir, f"Status: Output save WARNING - {str(e)}")
+        
+        return lr_model, test_predictions, {
+            "train_rmse": train_rmse,
+            "test_rmse": test_rmse,
+            "train_r2": train_r2,
+            "test_r2": test_r2,
+            "train_mae": train_mae,
+            "test_mae": test_mae
+        }
+    except Exception as e:
+        print(f"ERROR in model training: {str(e)}")
+        save_status(output_dir, f"Status: Model training ERROR - {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise
+
+
+def train_random_forest(df, feature_cols, output_dir=None):
+    """Train Random Forest model - Memory optimized."""
+    print("\n" + "=" * 80)
+    print("TRAINING RANDOM FOREST MODEL")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Starting Random Forest training...")
+        
+        # Assemble features
+        print("\n[1] Assembling features...")
+        assembler = VectorAssembler(
+            inputCols=feature_cols,
+            outputCol="features",
+            handleInvalid="skip"
+        )
+        
+        df_assembled = assembler.transform(df)
+        save_status(output_dir, "Status: Features assembled for RF")
+        
+        # Note: Random Forest doesn't require standardization, but we can use it
+        # For Random Forest, we'll use original features (not standardized)
+        df_model = df_assembled.select("features", col("price").alias("label"))
+        
+        # Split data - use same split as Linear Regression for fair comparison
+        print("[2] Splitting data into train/test sets...")
+        train_df, test_df = df_model.randomSplit([0.8, 0.2], seed=42)
+        
+        # Count training set
+        train_count = train_df.count()
+        
+        # Limit test set size
+        test_count_full = test_df.count()
+        if test_count_full > 2000:
+            test_df = test_df.sample(2000.0 / test_count_full, seed=42)
+            test_count = test_df.count()
+        else:
+            test_count = test_count_full
+        
+        print(f"   Training set size: {train_count:,} records")
+        print(f"   Test set size: {test_count:,} records")
+        
+        # Limit training set size if too large
+        max_train_size = 10000
+        if train_count > max_train_size:
+            print(f"   Training set is large ({train_count:,}), using sample of {max_train_size:,} records...")
+            sample_ratio = max_train_size / train_count
+            train_df = train_df.sample(sample_ratio, seed=42)
+            train_count = train_df.count()
+            print(f"   Using {train_count:,} records for training")
+        
+        save_status(output_dir, f"Status: RF Data split - Train: {train_count:,}, Test: {test_count:,}")
+        
+        # Train model with optimized hyperparameters
+        print("\n[3] Training Random Forest model...")
+        print("   Using optimized hyperparameters for better accuracy...")
+        rf = RandomForestRegressor(
+            featuresCol="features",
+            labelCol="label",
+            numTrees=50,  # Increased for better accuracy
+            maxDepth=10,  # Deeper trees for complex patterns
+            maxBins=32,
+            minInstancesPerNode=5,
+            seed=42,
+            subsamplingRate=0.8  # Use 80% of data per tree
+        )
+        
+        rf_model = rf.fit(train_df)
+        print("   ✅ Random Forest model training completed!")
+        
+        save_status(output_dir, "Status: Random Forest model trained successfully")
+        
+        # Save model early
+        if output_dir:
+            try:
+                import os as os_module
+                model_path = os_module.path.join(output_dir, "random_forest_model")
+                print(f"   Saving Random Forest model to: {model_path}")
+                rf_model.write().overwrite().save(model_path)
+                print("   ✅ Random Forest model saved!")
+                save_status(output_dir, "Status: Random Forest model saved")
+            except Exception as e:
+                print(f"   Warning: Could not save Random Forest model: {str(e)}")
+        
+        # Make predictions
+        print("\n[4] Making predictions...")
+        
+        # Use small samples for evaluation
+        train_sample_size = min(2000, train_count)
+        train_sample_ratio = train_sample_size / train_count if train_count > 0 else 1.0
+        train_sample = train_df.sample(train_sample_ratio, seed=42) if train_count > 2000 else train_df
+        train_predictions = rf_model.transform(train_sample)
+        
+        # Limit test set predictions
+        test_sample_size = min(1000, test_count)
+        test_sample_ratio = test_sample_size / test_count if test_count > 0 else 1.0
+        test_sample = test_df.sample(test_sample_ratio, seed=42) if test_count > 1000 else test_df
+        test_predictions = rf_model.transform(test_sample)
+        
+        save_status(output_dir, "Status: Random Forest predictions made")
+        
+        # Evaluate model
+        print("[5] Evaluating Random Forest model...")
+        evaluator_rmse = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="rmse"
+        )
+        
+        train_rmse = evaluator_rmse.evaluate(train_predictions)
+        test_rmse = evaluator_rmse.evaluate(test_predictions)
+        
+        evaluator_r2 = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="r2"
+        )
+        
+        train_r2 = evaluator_r2.evaluate(train_predictions)
+        test_r2 = evaluator_r2.evaluate(test_predictions)
+        
+        evaluator_mae = RegressionEvaluator(
+            labelCol="label",
+            predictionCol="prediction",
+            metricName="mae"
+        )
+        
+        train_mae = evaluator_mae.evaluate(train_predictions)
+        test_mae = evaluator_mae.evaluate(test_predictions)
+        
+        # Save metrics IMMEDIATELY
+        if output_dir:
+            try:
+                import os as os_module
+                metrics_file = os_module.path.join(output_dir, "random_forest_metrics.txt")
+                with open(metrics_file, "w") as f:
+                    f.write(f"Training RMSE: ${train_rmse:,.2f}\n")
+                    f.write(f"Test RMSE: ${test_rmse:,.2f}\n")
+                    f.write(f"Training R²: {train_r2:.4f}\n")
+                    f.write(f"Test R²: {test_r2:.4f}\n")
+                    f.write(f"Training MAE: ${train_mae:,.2f}\n")
+                    f.write(f"Test MAE: ${test_mae:,.2f}\n")
+                    f.flush()
+                print("   ✅ Random Forest metrics saved!")
+                save_status(output_dir, "Status: Random Forest metrics saved")
+            except Exception as e:
+                print(f"   Warning: Could not save Random Forest metrics: {str(e)}")
+        
+        # Print results
+        print("\n[6] Random Forest Model Evaluation Results:")
+        print(f"   Training RMSE: ${train_rmse:,.2f}")
+        print(f"   Test RMSE: ${test_rmse:,.2f}")
+        print(f"   Training R²: {train_r2:.4f}")
+        print(f"   Test R²: {test_r2:.4f}")
+        print(f"   Training MAE: ${train_mae:,.2f}")
+        print(f"   Test MAE: ${test_mae:,.2f}")
+        
+        # Model summary
+        print("\n[7] Random Forest Model Summary:")
+        print(f"   Number of Trees: {rf_model.getNumTrees}")
+        print(f"   Feature Importance (Top 8):")
+        try:
+            feature_importance = list(zip(feature_cols, rf_model.featureImportances.toArray()))
+            feature_importance.sort(key=lambda x: abs(x[1]), reverse=True)
+            
+            for i, (feat, importance) in enumerate(feature_importance[:8], 1):
+                print(f"   {i:2d}. {feat:20s}: {importance:10.4f}")
+        except Exception as e:
+            print(f"   Warning: Could not extract feature importance: {str(e)}")
+        
+        # Sample predictions
+        print("\n[8] Sample Predictions (first 5):")
+        test_predictions.select("label", "prediction").show(5)
+        
+        # Save outputs
+        if output_dir:
+            print(f"\n[9] Saving Random Forest outputs to: {output_dir}")
+            try:
+                import os as os_module
+                
+                # Save evaluation summary
+                eval_summary_path = os_module.path.join(output_dir, "random_forest_evaluation_summary.txt")
+                print(f"   Saving Random Forest evaluation summary...")
+                try:
+                    with open(eval_summary_path, "w") as f:
+                        f.write("Random Forest Model Evaluation Summary\n")
+                        f.write("=" * 50 + "\n\n")
+                        f.write(f"Training RMSE: ${train_rmse:,.2f}\n")
+                        f.write(f"Test RMSE: ${test_rmse:,.2f}\n")
+                        f.write(f"Training R²: {train_r2:.4f}\n")
+                        f.write(f"Test R²: {test_r2:.4f}\n")
+                        f.write(f"Training MAE: ${train_mae:,.2f}\n")
+                        f.write(f"Test MAE: ${test_mae:,.2f}\n\n")
+                        f.write(f"Training set size: {train_count:,} records\n")
+                        f.write(f"Test set size: {test_count:,} records\n\n")
+                        f.write(f"Number of features: {len(feature_cols)}\n")
+                        f.write(f"Features: {', '.join(feature_cols)}\n\n")
+                        f.write(f"Number of Trees: {rf_model.getNumTrees}\n")
+                        f.write(f"Max Depth: {rf_model.getOrDefault('maxDepth')}\n\n")
+                        if feature_importance:
+                            f.write("Top Features by Importance:\n")
+                            for i, (feat, imp) in enumerate(feature_importance[:8], 1):
+                                f.write(f"{i:2d}. {feat:20s}: {imp:10.4f}\n")
+                        f.flush()
+                    print("   ✅ Random Forest evaluation summary saved!")
+                    save_status(output_dir, "Status: Random Forest evaluation summary saved")
+                except Exception as e:
+                    print(f"   ERROR: Could not save Random Forest evaluation summary: {str(e)}")
+                
+                # Save predictions as CSV
+                predictions_csv_path = os_module.path.join(output_dir, "random_forest_predictions_csv")
+                print(f"   Saving Random Forest predictions (CSV)...")
+                try:
+                    test_predictions_limited = test_predictions.select("label", "prediction").limit(300)
+                    test_predictions_limited.coalesce(1).write.mode("overwrite").option("header", "true").csv(predictions_csv_path)
+                    print("   ✅ Random Forest predictions (CSV) saved!")
+                except Exception as e:
+                    print(f"   Warning: Could not save Random Forest CSV: {str(e)}")
+                
+                # Save predictions as Parquet
+                predictions_path = os_module.path.join(output_dir, "random_forest_predictions")
+                print(f"   Saving Random Forest predictions (Parquet)...")
+                try:
+                    test_predictions_limited = test_predictions.select("label", "prediction").limit(300)
+                    test_predictions_limited.coalesce(1).write.mode("overwrite").parquet(predictions_path)
+                    print("   ✅ Random Forest predictions (Parquet) saved!")
+                except Exception as e:
+                    print(f"   Warning: Could not save Random Forest Parquet: {str(e)}")
+                
+            except Exception as e:
+                print(f"   WARNING: Could not save some Random Forest outputs: {str(e)}")
+        
+        return rf_model, test_predictions, {
+            "train_rmse": train_rmse,
+            "test_rmse": test_rmse,
+            "train_r2": train_r2,
+            "test_r2": test_r2,
+            "train_mae": train_mae,
+            "test_mae": test_mae
+        }
+    except Exception as e:
+        print(f"ERROR in Random Forest model training: {str(e)}")
+        save_status(output_dir, f"Status: Random Forest training ERROR - {str(e)}")
+        import traceback
+        traceback.print_exc()
+        raise
+
+
+def compare_models(lr_metrics, rf_metrics, output_dir=None):
+    """Compare Linear Regression and Random Forest models."""
+    print("\n" + "=" * 80)
+    print("MODEL COMPARISON: LINEAR REGRESSION vs RANDOM FOREST")
+    print("=" * 80)
+    
+    try:
+        save_status(output_dir, "Status: Comparing models...")
+        
+        # Determine winner for each metric
+        print("\n[1] Performance Comparison:")
+        print("-" * 80)
+        
+        # Test RMSE comparison
+        lr_test_rmse = lr_metrics.get("test_rmse", float('inf'))
+        rf_test_rmse = rf_metrics.get("test_rmse", float('inf'))
+        rmse_winner = "Random Forest" if rf_test_rmse < lr_test_rmse else "Linear Regression"
+        rmse_improvement = abs(lr_test_rmse - rf_test_rmse) / lr_test_rmse * 100 if lr_test_rmse > 0 else 0
+        
+        print(f"\n   Test RMSE:")
+        print(f"      Linear Regression: ${lr_test_rmse:,.2f}")
+        print(f"      Random Forest:      ${rf_test_rmse:,.2f}")
+        print(f"      Winner: {rmse_winner} ({rmse_improvement:.2f}% {'better' if rmse_winner == 'Random Forest' else 'worse'})")
+        
+        # Test R² comparison
+        lr_test_r2 = lr_metrics.get("test_r2", 0.0)
+        rf_test_r2 = rf_metrics.get("test_r2", 0.0)
+        r2_winner = "Random Forest" if rf_test_r2 > lr_test_r2 else "Linear Regression"
+        r2_improvement = abs(rf_test_r2 - lr_test_r2) * 100
+        
+        print(f"\n   Test R² (Coefficient of Determination):")
+        print(f"      Linear Regression: {lr_test_r2:.4f}")
+        print(f"      Random Forest:      {rf_test_r2:.4f}")
+        print(f"      Winner: {r2_winner} ({r2_improvement:.2f}% {'better' if r2_winner == 'Random Forest' else 'worse'})")
+        
+        # Test MAE comparison (if available)
+        lr_test_mae = lr_metrics.get("test_mae", None)
+        rf_test_mae = rf_metrics.get("test_mae", None)
+        if lr_test_mae is not None and rf_test_mae is not None:
+            mae_winner = "Random Forest" if rf_test_mae < lr_test_mae else "Linear Regression"
+            mae_improvement = abs(lr_test_mae - rf_test_mae) / lr_test_mae * 100 if lr_test_mae > 0 else 0
+            print(f"\n   Test MAE (Mean Absolute Error):")
+            print(f"      Linear Regression: ${lr_test_mae:,.2f}")
+            print(f"      Random Forest:      ${rf_test_mae:,.2f}")
+            print(f"      Winner: {mae_winner} ({mae_improvement:.2f}% {'better' if mae_winner == 'Random Forest' else 'worse'})")
+        
+        # Overall winner
+        print("\n" + "-" * 80)
+        print("[2] Overall Assessment:")
+        
+        # Score based on multiple metrics
+        lr_score = 0
+        rf_score = 0
+        
+        if rf_test_rmse < lr_test_rmse:
+            rf_score += 1
+        else:
+            lr_score += 1
+        
+        if rf_test_r2 > lr_test_r2:
+            rf_score += 1
+        else:
+            lr_score += 1
+        
+        if lr_test_mae is not None and rf_test_mae is not None:
+            if rf_test_mae < lr_test_mae:
+                rf_score += 1
+            else:
+                lr_score += 1
+        
+        overall_winner = "Random Forest" if rf_score > lr_score else "Linear Regression"
+        
+        print(f"   Overall Winner: {overall_winner}")
+        print(f"   Score: Linear Regression: {lr_score}, Random Forest: {rf_score}")
+        
+        # Save comparison results
+        if output_dir:
+            try:
+                import os as os_module
+                comparison_file = os_module.path.join(output_dir, "model_comparison.txt")
+                with open(comparison_file, "w") as f:
+                    f.write("=" * 80 + "\n")
+                    f.write("MODEL COMPARISON: LINEAR REGRESSION vs RANDOM FOREST\n")
+                    f.write("=" * 80 + "\n\n")
+                    f.write(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
+                    
+                    f.write("PERFORMANCE METRICS COMPARISON\n")
+                    f.write("-" * 80 + "\n\n")
+                    
+                    f.write("Test RMSE (Root Mean Squared Error):\n")
+                    f.write(f"  Linear Regression: ${lr_test_rmse:,.2f}\n")
+                    f.write(f"  Random Forest:      ${rf_test_rmse:,.2f}\n")
+                    f.write(f"  Winner: {rmse_winner}\n")
+                    f.write(f"  Improvement: {rmse_improvement:.2f}%\n\n")
+                    
+                    f.write("Test R² (Coefficient of Determination):\n")
+                    f.write(f"  Linear Regression: {lr_test_r2:.4f}\n")
+                    f.write(f"  Random Forest:      {rf_test_r2:.4f}\n")
+                    f.write(f"  Winner: {r2_winner}\n")
+                    f.write(f"  Improvement: {r2_improvement:.2f}%\n\n")
+                    
+                    if lr_test_mae is not None and rf_test_mae is not None:
+                        f.write("Test MAE (Mean Absolute Error):\n")
+                        f.write(f"  Linear Regression: ${lr_test_mae:,.2f}\n")
+                        f.write(f"  Random Forest:      ${rf_test_mae:,.2f}\n")
+                        f.write(f"  Winner: {mae_winner}\n")
+                        f.write(f"  Improvement: {mae_improvement:.2f}%\n\n")
+                    
+                    f.write("OVERALL ASSESSMENT\n")
+                    f.write("-" * 80 + "\n")
+                    f.write(f"Overall Winner: {overall_winner}\n")
+                    f.write(f"Score: Linear Regression: {lr_score}, Random Forest: {rf_score}\n\n")
+                    
+                    f.write("RECOMMENDATION\n")
+                    f.write("-" * 80 + "\n")
+                    if overall_winner == "Random Forest":
+                        f.write("Random Forest model performs better overall with:\n")
+                        f.write("- Lower RMSE (better prediction accuracy)\n")
+                        f.write("- Higher R² (better variance explanation)\n")
+                        f.write("- Better handling of non-linear relationships\n")
+                        f.write("- More robust to outliers\n")
+                    else:
+                        f.write("Linear Regression model performs better overall with:\n")
+                        f.write("- Lower RMSE (better prediction accuracy)\n")
+                        f.write("- Higher R² (better variance explanation)\n")
+                        f.write("- Simpler model (easier to interpret)\n")
+                        f.write("- Faster training time\n")
+                    
+                    f.flush()
+                
+                # Also save as JSON for programmatic access
+                comparison_json = os_module.path.join(output_dir, "model_comparison.json")
+                with open(comparison_json, "w") as f:
+                    comparison_data = {
+                        "timestamp": datetime.now().isoformat(),
+                        "linear_regression": {
+                            "test_rmse": float(lr_test_rmse),
+                            "test_r2": float(lr_test_r2),
+                            "test_mae": float(lr_test_mae) if lr_test_mae is not None else None
+                        },
+                        "random_forest": {
+                            "test_rmse": float(rf_test_rmse),
+                            "test_r2": float(rf_test_r2),
+                            "test_mae": float(rf_test_mae) if rf_test_mae is not None else None
+                        },
+                        "winner": overall_winner,
+                        "scores": {
+                            "linear_regression": lr_score,
+                            "random_forest": rf_score
+                        }
+                    }
+                    json.dump(comparison_data, f, indent=2)
+                    f.flush()
+                
+                print(f"\n[3] Comparison results saved to:")
+                print(f"   - {comparison_file}")
+                print(f"   - {comparison_json}")
+                save_status(output_dir, "Status: Model comparison saved")
+            except Exception as e:
+                print(f"   Warning: Could not save comparison: {str(e)}")
+        
+        return {
+            "winner": overall_winner,
+            "lr_score": lr_score,
+            "rf_score": rf_score
+        }
+    except Exception as e:
+        print(f"ERROR in model comparison: {str(e)}")
+        save_status(output_dir, f"Status: Comparison ERROR - {str(e)}")
+        import traceback
+        traceback.print_exc()
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Housing Price Prediction using Spark MLlib")
+    parser.add_argument("--input", type=str, required=True, help="Input CSV file path")
+    parser.add_argument("--output", type=str, default=None, help="Output directory for results")
+    parser.add_argument("--master", type=str, default=None, help="Spark master URL")
+    parser.add_argument("--local", action="store_true", help="Run in local mode")
+    parser.add_argument("--container", action="store_true", help="Run in container mode")
+    
+    args = parser.parse_args()
+    
+    # Resolve input path
+    input_path = get_file_path(args.input, args.local, args.container)
+    output_dir = get_file_path(args.output, args.local, args.container) if args.output else None
+    
+    # Create output directory early and verify it's writable
+    # Import os at module level (already imported) and use it directly
+    if output_dir:
+        try:
+            import os as os_module
+            os_module.makedirs(output_dir, exist_ok=True)
+            # Test write access
+            test_file = os_module.path.join(output_dir, ".test_write")
+            with open(test_file, "w") as f:
+                f.write("test")
+            os_module.remove(test_file)
+            
+            # Initialize status file
+            status_file = os_module.path.join(output_dir, "status.txt")
+            with open(status_file, "w") as f:
+                f.write("Status: Starting\n")
+                f.write(f"Output directory: {output_dir}\n")
+                f.write(f"Input file: {input_path}\n")
+                f.write(f"Mode: {'local' if args.local else 'distributed'}\n")
+                f.flush()
+        except Exception as e:
+            print(f"  WARNING: Could not create/write to output directory: {output_dir}")
+            print(f"   Error: {str(e)}")
+            print(f"   Continuing without output directory...")
+            output_dir = None
+    
+    # Create Spark session
+    try:
+        spark = create_spark_session(
+            app_name="HousingPricePrediction",
+            master=args.master,
+            is_local=args.local
+        )
+        print(f" Spark session created: {spark.sparkContext.appName}")
+    except Exception as e:
+        print(f" ERROR: Failed to create Spark session: {str(e)}")
+        if output_dir:
+            save_status(output_dir, f"Status: FAILED - Spark session creation error: {str(e)}")
+        sys.exit(1)
+    
+    try:
+        # Load and explore data
+        print("\n[Step 1/7] Loading and exploring data...")
+        df = load_and_explore_data(spark, input_path, output_dir)
+        
+        # Filter operations
+        print("\n[Step 2/7] Filtering data...")
+        filtered_df = filter_data(df, output_dir)
+        
+        # GroupBy and aggregation operations
+        print("\n[Step 3/7] Aggregating data...")
+        aggregated_df = groupby_aggregation(df, output_dir)
+        
+        # Feature selection
+        print("\n[Step 4/7] Selecting features...")
+        selected_features, top_features = feature_selection(df, output_dir)
+        
+        # Prepare features
+        print("\n[Step 5/7] Preparing features...")
+        df_prepared, feature_cols = prepare_features(df, selected_features, output_dir)
+        
+        # Train Linear Regression model
+        print("\n[Step 6/7] Training Linear Regression model...")
+        lr_model, lr_predictions, lr_metrics = train_linear_regression(df_prepared, feature_cols, output_dir)
+        
+        # Train Random Forest model
+        print("\n[Step 7/7] Training Random Forest model...")
+        rf_model, rf_predictions, rf_metrics = train_random_forest(df_prepared, feature_cols, output_dir)
+        
+        # Compare models
+        print("\n" + "=" * 80)
+        print("COMPARING MODELS")
+        print("=" * 80)
+        comparison_result = compare_models(lr_metrics, rf_metrics, output_dir)
+        
+        print("\n" + "=" * 80)
+        print("PROCESS COMPLETED SUCCESSFULLY")
+        print("=" * 80)
+        print(f"\nFinal Results Summary:")
+        print(f"\nLinear Regression:")
+        print(f"  Test RMSE: ${lr_metrics['test_rmse']:,.2f}")
+        print(f"  Test R²: {lr_metrics['test_r2']:.4f}")
+        print(f"  Test MAE: ${lr_metrics['test_mae']:,.2f}")
+        print(f"\nRandom Forest:")
+        print(f"  Test RMSE: ${rf_metrics['test_rmse']:,.2f}")
+        print(f"  Test R²: {rf_metrics['test_r2']:.4f}")
+        print(f"  Test MAE: ${rf_metrics['test_mae']:,.2f}")
+        print(f"\n🏆 Overall Winner: {comparison_result['winner']}")
+        print(f"   Score: Linear Regression: {comparison_result['lr_score']}, Random Forest: {comparison_result['rf_score']}")
+        
+        if output_dir:
+            save_status(output_dir, "Status: COMPLETED SUCCESSFULLY")
+            # Import os to ensure it's available
+            import os as os_module
+            print(f"\n📁 All results saved to: {output_dir}")
+            print(f"\nLinear Regression Outputs:")
+            print(f"  - Model: {os_module.path.join(output_dir, 'model')}")
+            print(f"  - Metrics: {os_module.path.join(output_dir, 'linear_regression_metrics.txt')}")
+            print(f"  - Evaluation Summary: {os_module.path.join(output_dir, 'evaluation_summary.txt')}")
+            print(f"  - Predictions (CSV): {os_module.path.join(output_dir, 'predictions_csv')}")
+            print(f"  - Predictions (Parquet): {os_module.path.join(output_dir, 'predictions')}")
+            print(f"\nRandom Forest Outputs:")
+            print(f"  - Model: {os_module.path.join(output_dir, 'random_forest_model')}")
+            print(f"  - Metrics: {os_module.path.join(output_dir, 'random_forest_metrics.txt')}")
+            print(f"  - Evaluation Summary: {os_module.path.join(output_dir, 'random_forest_evaluation_summary.txt')}")
+            print(f"  - Predictions (CSV): {os_module.path.join(output_dir, 'random_forest_predictions_csv')}")
+            print(f"  - Predictions (Parquet): {os_module.path.join(output_dir, 'random_forest_predictions')}")
+            print(f"\nComparison Outputs:")
+            print(f"  - Comparison Report: {os_module.path.join(output_dir, 'model_comparison.txt')}")
+            print(f"  - Comparison JSON: {os_module.path.join(output_dir, 'model_comparison.json')}")
+            print(f"  - Status: {os_module.path.join(output_dir, 'status.txt')}")
+        
+    except MemoryError as e:
+        print(f"\nERROR: Out of memory! Process was killed.")
+        save_status(output_dir, f"Status: FAILED - Out of memory")
+        sys.exit(137)
+    except Exception as e:
+        print(f"\nERROR: Process failed with error: {str(e)}")
+        save_status(output_dir, f"Status: FAILED - {str(e)}")
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
+    finally:
+        try:
+            spark.stop()
+            print("\nSpark session stopped.")
+        except:
+            pass
+
+
+if __name__ == "__main__":
+    main()

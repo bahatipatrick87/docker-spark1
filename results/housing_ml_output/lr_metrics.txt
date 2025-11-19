@@ -1,0 +1,3 @@
+Test RMSE: $52,591.28
+Test R²: 0.8609
+Test MAE: $41,573.97

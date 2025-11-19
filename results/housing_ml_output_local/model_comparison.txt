@@ -1,0 +1,39 @@
+================================================================================
+MODEL COMPARISON: LINEAR REGRESSION vs RANDOM FOREST
+================================================================================
+
+Generated: 2025-11-13 21:55:37
+
+PERFORMANCE METRICS COMPARISON
+--------------------------------------------------------------------------------
+
+Test RMSE (Root Mean Squared Error):
+  Linear Regression: $52,277.65
+  Random Forest:      $32,769.50
+  Winner: Random Forest
+  Improvement: 37.32%
+
+Test R² (Coefficient of Determination):
+  Linear Regression: 0.8693
+  Random Forest:      0.9447
+  Winner: Random Forest
+  Improvement: 7.54%
+
+Test MAE (Mean Absolute Error):
+  Linear Regression: $41,874.86
+  Random Forest:      $23,212.54
+  Winner: Random Forest
+  Improvement: 44.57%
+
+OVERALL ASSESSMENT
+--------------------------------------------------------------------------------
+Overall Winner: Random Forest
+Score: Linear Regression: 0, Random Forest: 3
+
+RECOMMENDATION
+--------------------------------------------------------------------------------
+Random Forest model performs better overall with:
+- Lower RMSE (better prediction accuracy)
+- Higher R² (better variance explanation)
+- Better handling of non-linear relationships
+- More robust to outliers

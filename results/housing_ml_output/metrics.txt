@@ -1,0 +1,4 @@
+Training RMSE: $56,528.70
+Test RMSE: $58,899.72
+Training R²: 0.8383
+Test R²: 0.8236

@@ -1,0 +1,6 @@
+Training RMSE: $50,693.41
+Test RMSE: $52,277.65
+Training R²: 0.8786
+Test R²: 0.8693
+Training MAE: $40,467.84
+Test MAE: $41,874.86

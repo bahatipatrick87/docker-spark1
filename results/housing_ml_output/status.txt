@@ -1,0 +1,39 @@
+Status: Starting
+Output directory: /app/data/results/housing_ml_output
+Input file: /app/data/data/housing_dataset.csv
+Mode: distributed
+Status: Loading data...
+Status: Data loaded - ~49,830 records
+Status: Data exploration completed
+Status: Starting filter operations...
+Status: Filter operations completed
+Status: Starting aggregation operations...
+Status: Aggregation operations completed
+Status: Starting feature selection...
+Status: Correlation analysis - 7,566 records
+Status: Feature selection completed - 8 features
+Status: Starting feature preparation...
+Status: Feature preparation completed - 19,995 records
+Status: Starting model training...
+Status: Features assembled
+Status: Features standardized
+Status: Data split - Train: 10,161, Test: 2,019
+Status: Ready for training - Train: 10,161, Test: 2,019
+Status: Model trained successfully
+Status: Model saved
+Status: Predictions made
+Status: Metrics saved
+Status: Evaluation summary saved
+Status: Predictions CSV saved
+Status: Predictions Parquet saved
+Status: Starting Random Forest training...
+Status: Features assembled for RF
+Status: RF Data split - Train: 10,161, Test: 2,019
+Status: Random Forest model trained successfully
+Status: Random Forest model saved
+Status: Random Forest predictions made
+Status: Random Forest metrics saved
+Status: Random Forest evaluation summary saved
+Status: Comparing models...
+Status: Model comparison saved
+Status: COMPLETED SUCCESSFULLY

@@ -1,0 +1,28 @@
+Random Forest Model Evaluation Summary
+==================================================
+
+Training RMSE: $26,853.81
+Test RMSE: $32,198.92
+Training R²: 0.9641
+Test R²: 0.9470
+Training MAE: $18,871.61
+Test MAE: $23,255.45
+
+Training set size: 10,161 records
+Test set size: 2,019 records
+
+Number of features: 13
+Features: sqft_living, sqft_above, grade, bedrooms, waterfront, bathrooms, view, condition, price_per_sqft, total_rooms, living_area_ratio, property_age, grade_per_sqft
+
+Number of Trees: 50
+Max Depth: 10
+
+Top Features by Importance:
+ 1. sqft_above          :     0.3506
+ 2. sqft_living         :     0.2909
+ 3. price_per_sqft      :     0.1609
+ 4. grade_per_sqft      :     0.0787
+ 5. grade               :     0.0481
+ 6. living_area_ratio   :     0.0234
+ 7. total_rooms         :     0.0177
+ 8. property_age        :     0.0079

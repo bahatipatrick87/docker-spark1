@@ -1,0 +1,28 @@
+================================================================================
+SALES PREDICTION - LINEAR REGRESSION MODEL EVALUATION SUMMARY
+================================================================================
+
+MODEL INFORMATION:
+  Algorithm: Linear Regression
+  Features: 11
+  - Numeric features (9): membership_years, promotion_usage, avg_order_value, website_visits, age, purchase_frequency, annual_income, spending_score, last_purchase_days
+  - Categorical features (2): product_category, region
+  Intercept: -4826.9040
+
+EVALUATION METRICS:
+  RMSE: 312.70
+  MAE: 252.57
+  R²: 0.9672
+  Mean Error: 252.57
+  Mean Percentage Error: 12.58%
+
+MODEL INTERPRETATION:
+  ✅ Excellent model fit (R² > 0.7)
+
+OUTPUT FILES:
+  Model: /app/data/results/sales_prediction_output/linear_regression_model
+  Test Predictions CSV: /app/data/results/sales_prediction_output/predictions_csv
+  Test Predictions Parquet: /app/data/results/sales_prediction_output/predictions_parquet
+  All Predictions CSV: /app/data/results/sales_prediction_output/predictions_all_csv
+  All Predictions Parquet: /app/data/results/sales_prediction_output/predictions_all_parquet
+================================================================================

@@ -1,0 +1,14 @@
+Selected Features:
+1. sqft_living
+2. sqft_above
+3. grade
+4. bedrooms
+5. waterfront
+6. bathrooms
+7. view
+8. condition
+9. price_per_sqft
+10. total_rooms
+11. living_area_ratio
+12. property_age
+13. grade_per_sqft

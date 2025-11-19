@@ -1,0 +1,11 @@
+total 40
+drwxr-xr-x@ 10 bahatipatrick  staff   320B Nov 12 21:14 .
+drwxr-xr-x@  7 bahatipatrick  staff   224B Nov 12 20:45 ..
+-rw-r--r--@  1 bahatipatrick  staff   684B Nov 12 21:14 evaluation_summary.txt
+-rw-r--r--@  1 bahatipatrick  staff    86B Nov 12 21:14 metrics.txt
+drwxr-xr-x@  4 bahatipatrick  staff   128B Nov 12 21:14 model
+drwxr-xr-x@  6 bahatipatrick  staff   192B Nov 12 21:14 predictions
+drwxr-xr-x@  6 bahatipatrick  staff   192B Nov 12 21:14 predictions_csv
+-rw-r--r--@  1 bahatipatrick  staff   117B Nov 12 21:14 selected_features.txt
+-rw-r--r--@  1 bahatipatrick  staff   1.0K Nov 12 21:14 status.txt
+-rw-r--r--@  1 bahatipatrick  staff    74B Nov 12 21:14 training_progress.txt

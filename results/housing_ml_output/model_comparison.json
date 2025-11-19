@@ -1,0 +1,18 @@
+{
+  "timestamp": "2025-11-18T19:18:58.913739",
+  "linear_regression": {
+    "test_rmse": 53566.77534121641,
+    "test_r2": 0.8533638215507879,
+    "test_mae": 43313.305356832854
+  },
+  "random_forest": {
+    "test_rmse": 32198.918010089674,
+    "test_r2": 0.9470174710707139,
+    "test_mae": 23255.446187833804
+  },
+  "winner": "Random Forest",
+  "scores": {
+    "linear_regression": 0,
+    "random_forest": 3
+  }
+}

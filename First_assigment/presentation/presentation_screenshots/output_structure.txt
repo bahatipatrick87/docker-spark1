@@ -1,0 +1,9 @@
+total 8
+drwxr-xr-x@ 8 bahatipatrick  staff   256B Nov  9 16:49 .
+drwxr-xr-x@ 7 bahatipatrick  staff   224B Nov  8 22:21 ..
+-rw-r--r--@ 1 bahatipatrick  staff   1.2K Nov  9 16:49 evaluation_summary.txt
+drwxr-xr-x@ 4 bahatipatrick  staff   128B Nov  9 16:49 linear_regression_model
+drwxr-xr-x@ 6 bahatipatrick  staff   192B Nov  9 16:49 predictions_all_csv
+drwxr-xr-x@ 6 bahatipatrick  staff   192B Nov  9 16:49 predictions_all_parquet
+drwxr-xr-x@ 6 bahatipatrick  staff   192B Nov  9 16:49 predictions_csv
+drwxr-xr-x@ 6 bahatipatrick  staff   192B Nov  9 16:49 predictions_parquet
